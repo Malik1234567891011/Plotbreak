@@ -1408,14 +1408,16 @@ export class PostgresRepository implements Repository {
         [sessionId, snapshotRevision(turnIndex), JSON.stringify(state)],
       );
       // Capped the same way the in-process store caps it: the snapshots a
-      // player can fork to are the ones they can still see.
+      // player can fork to are the ones they can still see. Ascending, because
+      // these revisions are negative: the lowest is the latest turn. Descending
+      // kept the first sixty turns of a run and threw away every newer one.
       await client.query(
         `DELETE FROM session_snapshots
            WHERE session_id = $1 AND revision < 0
              AND revision NOT IN (
                SELECT revision FROM session_snapshots
                 WHERE session_id = $1 AND revision < 0
-                ORDER BY revision DESC LIMIT $2)`,
+                ORDER BY revision ASC LIMIT $2)`,
         [sessionId, MAX_SNAPSHOTS],
       );
     });
@@ -1427,6 +1429,16 @@ export class PostgresRepository implements Repository {
       [sessionId, snapshotRevision(turnIndex)],
     );
     return rows[0] ? GameState.parse(rows[0].state) : null;
+  }
+
+  async listSnapshotTurns(sessionId: string): Promise<number[]> {
+    // Fork points are the negative revisions; see `snapshotRevision`.
+    const { rows } = await this.#pool.query<{ turn_index: number }>(
+      `SELECT (-revision - 1)::int AS turn_index FROM session_snapshots
+        WHERE session_id = $1 AND revision < 0 ORDER BY turn_index ASC`,
+      [sessionId],
+    );
+    return rows.map((row) => row.turn_index);
   }
 
   // --- Turns and events ----------------------------------------------------
@@ -1535,6 +1547,28 @@ export class PostgresRepository implements Repository {
       [sessionId, fromTurn],
     );
     return rows.map((row) => ({ user: row.user_text, assistant: row.assistant_text }));
+  }
+
+  async copyConversation(fromSessionId: string, toSessionId: string, throughTurn: number): Promise<void> {
+    await this.#tx(async (client) => {
+      await client.query(
+        `INSERT INTO pure_conversation (session_id, turn_index, user_text, assistant_text)
+         SELECT $2, turn_index, user_text, assistant_text FROM pure_conversation
+          WHERE session_id = $1 AND turn_index <= $3
+         ON CONFLICT (session_id, turn_index) DO NOTHING`,
+        [fromSessionId, toSessionId, throughTurn],
+      );
+      // Only arcs that had closed by the fork point. One that closed later
+      // would tell the branch about things that have not happened in it.
+      await client.query(
+        `INSERT INTO story_arcs
+           (session_id, arc_index, title, recap, carried, from_turn, to_turn, closed_at_tokens)
+         SELECT $2, arc_index, title, recap, carried, from_turn, to_turn, closed_at_tokens
+           FROM story_arcs WHERE session_id = $1 AND to_turn <= $3
+         ON CONFLICT (session_id, arc_index) DO NOTHING`,
+        [fromSessionId, toSessionId, throughTurn],
+      );
+    });
   }
 
   async listArcs(sessionId: string): Promise<StoryArc[]> {

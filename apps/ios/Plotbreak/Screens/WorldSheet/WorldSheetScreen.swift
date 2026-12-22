@@ -199,14 +199,12 @@ struct WorldSheetCharacterTab: View {
                         Txt(identity.worldKnowsAboutYou, .bodyCompact, color: Theme.Colors.textSecondary)
                             .padding(.top, Theme.Spacing.sm)
                     }
-                    HStack(spacing: Theme.Spacing.sm) {
-                        if character.progressionMode == .LEVEL {
-                            Chip(t("worldsheet.level", ["level": character.level]), tone: .accent)
-                        } else {
-                            Chip(t("worldsheet.milestones", ["count": character.milestones.count]), tone: .accent)
-                        }
+                    // No milestone count: nothing in the app awards one, so it
+                    // always read "0 milestones" and players tapped it.
+                    if character.progressionMode == .LEVEL {
+                        Chip(t("worldsheet.level", ["level": character.level]), tone: .accent)
+                            .padding(.top, Theme.Spacing.sm)
                     }
-                    .padding(.top, Theme.Spacing.sm)
                 }
             }
 

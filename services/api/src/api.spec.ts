@@ -555,8 +555,62 @@ describe('forking (spec §11.7, §20.10)', () => {
     expect(branch!.turnIndex).toBe(before!.turnIndex);
     expect(branch!.worldMinute).toBe(before!.worldMinute);
     expect(branch!.player.locationId).toBe(before!.player.locationId);
-    // And it does not carry turns that had not happened yet at that point.
-    expect(await ctx.repo.listTurns(forkId)).toHaveLength(0);
+    // And it does not carry turns that had not happened yet at that point:
+    // the opening had, the two played turns had not.
+    expect((await ctx.repo.listTurns(forkId)).map((turn) => turn.turnIndex)).toEqual([before!.turnIndex]);
+  });
+
+  it('refuses, uncharged, a moment it no longer holds the world for', async () => {
+    const { sessionId } = await startSession();
+    const live = (await ctx.repo.getState(sessionId))!;
+    await ctx.repo.saveState(sessionId, live.revision, { ...live, revision: live.revision + 1, turnIndex: 100 });
+    await ctx.repo.putStateSnapshot(sessionId, 90, { ...live, turnIndex: 90 });
+    for (const turnIndex of [20, 90, 100]) {
+      await ctx.repo.appendTurn({
+        ...(await ctx.repo.listTurns(sessionId))[0]!, turnId: `t_${sessionId}_${turnIndex}`, turnIndex, actionText: 'I wait.',
+      });
+    }
+    const before = await ctx.wallet.getBalance(GUEST);
+    const fork = (atTurnIndex: number) =>
+      app.inject({ method: 'POST', url: `/v1/sessions/${sessionId}/forks`, headers: auth, payload: { atTurnIndex } });
+
+    const refused = await fork(20);
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().code).toBe('FORK_POINT_EXPIRED');
+    expect(await ctx.wallet.getBalance(GUEST)).toBe(before);
+    expect((await fork(90)).statusCode).toBe(201);
+
+    // And the timeline does not offer what would be refused.
+    const timeline = await app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/timeline`, headers: auth });
+    const offered = timeline.json().entries.filter((e: { forkable: boolean }) => e.forkable);
+    expect(new Set(offered.map((e: { turnIndex: number }) => e.turnIndex))).toEqual(new Set([90, 100]));
+  });
+
+  it('gives the storyteller the conversation too, up to the fork point', async () => {
+    // The bug: only `turns` was copied. The branch looked right on screen and
+    // the storyteller, which reads `pure_conversation`, remembered nothing.
+    const { sessionId } = await startSession();
+    for (let i = 1; i <= 5; i += 1) {
+      await ctx.repo.appendPureMessage(sessionId, i, { user: `u${i}`, assistant: `a${i}` });
+    }
+    const arc = { title: 'A', recap: 'r', carried: { standing: [], bonds: [], established: ['x'], open: [] } };
+    await ctx.repo.appendArc(sessionId, { ...arc, arcIndex: 1, fromTurn: 0, toTurn: 2 }, 1);
+    await ctx.repo.appendArc(sessionId, { ...arc, arcIndex: 2, fromTurn: 3, toTurn: 5 }, 1);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/v1/sessions/${sessionId}/forks`,
+      headers: auth,
+      payload: { atTurnIndex: 4 },
+    });
+    expect(response.statusCode).toBe(201);
+    const forkId = response.json().session.sessionId as string;
+
+    expect((await ctx.repo.listPureMessages(forkId)).map((m) => m.user)).toEqual(['u1', 'u2', 'u3', 'u4']);
+    expect((await ctx.repo.listArcs(forkId)).map((a) => a.arcIndex)).toEqual([1]);
+    // What the open arc replays starts where the inherited arc ended.
+    expect((await ctx.repo.listPureMessagesFrom(forkId, 3)).map((m) => m.user)).toEqual(['u3', 'u4']);
+    expect(await ctx.repo.listPureMessages(sessionId)).toHaveLength(5);
   });
 
   it('charges nothing when the player cannot afford it', async () => {

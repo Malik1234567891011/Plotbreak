@@ -4,6 +4,7 @@ import { charactersPresent, dayPart, deriveTurnSeed, outcomeLabel, formatCheckMa
 import {
   runTurn,
   runTurnPure,
+  sealedNote,
   approxTokens,
   arcDecision,
   arcPrefix,
@@ -323,7 +324,7 @@ async function processTurn(
         model: profile.model,
         arcs,
         arcClosing: winding !== 'continue',
-        notes: pressure ? [pressure] : [],
+        notes: [pressure, sealedNote(actionText)].filter((note): note is string => Boolean(note)),
         // Relics are gated per player; everyone else's prompt is unchanged.
         moments: relicsEnabledFor(user.userId) ? storyMoments(story.storyId) : undefined,
         storyTest,

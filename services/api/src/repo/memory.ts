@@ -667,6 +667,10 @@ export class MemoryRepository implements Repository {
     return state ? structuredClone(state) : null;
   }
 
+  async listSnapshotTurns(sessionId: string): Promise<number[]> {
+    return [...(this.#snapshots.get(sessionId)?.keys() ?? [])].sort((a, b) => a - b);
+  }
+
   // --- Turns and events ---
 
   /** Insert-only, like the append-only `turns` table it stands in for. */
@@ -747,6 +751,15 @@ export class MemoryRepository implements Repository {
   async listPureMessagesFrom(sessionId: string, fromTurn: number): Promise<PureMessage[]> {
     const list = this.#pureMessages.get(sessionId) ?? [];
     return list.slice(fromTurn).filter(Boolean);
+  }
+
+  async copyConversation(fromSessionId: string, toSessionId: string, throughTurn: number): Promise<void> {
+    for (const [turnIndex, message] of (this.#pureMessages.get(fromSessionId) ?? []).entries()) {
+      if (message && turnIndex <= throughTurn) await this.appendPureMessage(toSessionId, turnIndex, message);
+    }
+    for (const arc of await this.listArcs(fromSessionId)) {
+      if (arc.toTurn <= throughTurn) await this.appendArc(toSessionId, structuredClone(arc), 0);
+    }
   }
 
   async listArcs(sessionId: string): Promise<StoryArc[]> {

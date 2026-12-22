@@ -604,7 +604,10 @@ export function toTimeline(
   turns: readonly TurnRecord[],
   /** The run's locale. Defaulted so a caller that has not been given one behaves as before. */
   locale: Locale = 'en',
+  /** Turns a fork can still go back to. Absent means all of them. */
+  forkableTurns?: ReadonlySet<number>,
 ): TimelineEntry[] {
+  const canFork = (turnIndex: number): boolean => forkableTurns?.has(turnIndex) ?? true;
   const entries: TimelineEntry[] = [];
 
   for (const fact of memories) {
@@ -625,15 +628,16 @@ export function toTimeline(
   for (const event of events) {
     const group = groupForEvent(event.type);
     if (!group) continue;
+    const turnIndex = turns.find((t) => t.turnId === event.turnId)?.turnIndex ?? 0;
     entries.push({
       id: event.eventId,
       group,
-      turnIndex: turns.find((t) => t.turnId === event.turnId)?.turnIndex ?? 0,
+      turnIndex,
       worldTimeLabel: formatWorldTime(event.worldMinute, locale),
       text: describeEvent(story, event),
       pinned: false,
       correctable: false,
-      forkable: true,
+      forkable: canFork(turnIndex),
     });
   }
 
@@ -647,7 +651,7 @@ export function toTimeline(
       text: turn.actionText,
       pinned: false,
       correctable: false,
-      forkable: true,
+      forkable: canFork(turn.turnIndex),
     });
   }
 

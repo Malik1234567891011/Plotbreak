@@ -162,6 +162,38 @@ describe.skipIf(!URL)('PostgresRepository', () => {
     }
   });
 
+  it('copies the conversation and closed arcs into a fork, up to the fork point', async () => {
+    const user = await makeUser();
+    const { record: from, state } = await makeSession(user.userId);
+    const { record: to } = await makeSession(user.userId);
+    for (let i = 1; i <= 5; i += 1) await repo.appendPureMessage(from.sessionId, i, { user: `u${i}`, assistant: `a${i}` });
+    const arc = { title: 'A', recap: 'r', carried: { standing: [], bonds: [], established: ['x'], open: [] } };
+    await repo.appendArc(from.sessionId, { ...arc, arcIndex: 1, fromTurn: 0, toTurn: 2 }, 10);
+    await repo.appendArc(from.sessionId, { ...arc, arcIndex: 2, fromTurn: 3, toTurn: 5 }, 10);
+
+    await repo.copyConversation(from.sessionId, to.sessionId, 4);
+    await repo.copyConversation(from.sessionId, to.sessionId, 4); // a retry changes nothing
+
+    expect((await repo.listPureMessages(to.sessionId)).map((m) => m.user)).toEqual(['u1', 'u2', 'u3', 'u4']);
+    expect((await repo.listArcs(to.sessionId)).map((a) => [a.arcIndex, a.carried.established])).toEqual([[1, ['x']]]);
+    expect(await repo.listPureMessages(from.sessionId)).toHaveLength(5);
+
+    await repo.putStateSnapshot(from.sessionId, 0, state);
+    await repo.putStateSnapshot(from.sessionId, 7, state);
+    expect(await repo.listSnapshotTurns(from.sessionId)).toEqual([0, 7]);
+  });
+
+  it('keeps the newest fork points once the cap is reached, not the oldest', async () => {
+    const user = await makeUser();
+    const { record, state } = await makeSession(user.userId);
+    for (let turn = 0; turn < 65; turn += 1) await repo.putStateSnapshot(record.sessionId, turn, state);
+    const held = await repo.listSnapshotTurns(record.sessionId);
+    expect(held).toHaveLength(60);
+    expect([held[0], held.at(-1)]).toEqual([5, 64]);
+    // The live state shares the table and must never be swept up with them.
+    expect(await repo.getState(record.sessionId)).not.toBeNull();
+  });
+
   it('keeps a whole run across a restart', async () => {
     const user = await makeUser();
     const { record, state } = await makeSession(user.userId);

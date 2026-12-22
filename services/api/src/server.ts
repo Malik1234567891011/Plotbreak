@@ -1759,6 +1759,8 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance &
         await ctx.repo.listMemories(session.sessionId),
         await ctx.repo.listTurns(session.sessionId),
         state.locale,
+        // The present needs no snapshot: a fork from it copies the live state.
+        new Set([...(await ctx.repo.listSnapshotTurns(session.sessionId)), state.turnIndex]),
       ),
     };
   });
@@ -1831,6 +1833,17 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance &
       // it does not. Either way a retry of the same fork is recognised as the
       // same fork, which a random UUID could never be.
       const forkAt = request.body?.atTurnIndex ?? state.turnIndex;
+      // Before the charge. Snapshots are capped, and falling back to the live
+      // state put a player who chose turn 20 in turn 150's place and day.
+      const snapshot = await ctx.repo.getStateSnapshot(session.sessionId, forkAt);
+      if (!snapshot && forkAt < state.turnIndex) {
+        return sendError(
+          reply,
+          409,
+          'FORK_POINT_EXPIRED',
+          'That moment is too far back to fork from. You have not been charged.',
+        );
+      }
       const headerKey = request.headers['idempotency-key'];
       const forkKey =
         typeof headerKey === 'string' && headerKey.length > 0
@@ -1861,8 +1874,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance &
       // event. Cloning the present would charge 120 credits for a branch that
       // is not branched, so the snapshot the chosen turn started from is what
       // gets copied; only a fork from the latest moment uses the live state.
-      const atTurnIndex = request.body?.atTurnIndex ?? state.turnIndex;
-      const snapshot = await ctx.repo.getStateSnapshot(session.sessionId, atTurnIndex);
+      const atTurnIndex = forkAt;
       const forked = forkState(snapshot ?? state, newSessionId);
 
       const record: SessionRecord = {
@@ -1890,7 +1902,9 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance &
       // the branch opens with an empty screen in the middle of a story and
       // reads as starting over, which is not what was paid for.
       const inherited = (await ctx.repo.listTurns(session.sessionId))
-        .filter((turn) => turn.turnIndex < atTurnIndex)
+        // Inclusive: the state at `atTurnIndex` is the world after that turn,
+        // so leaving the turn out hid a beat that had already happened.
+        .filter((turn) => turn.turnIndex <= atTurnIndex)
         .map((turn, index) => ({
           ...turn,
           // New ids: a turn is addressed globally, and two sessions cannot
@@ -1899,6 +1913,8 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance &
           sessionId: newSessionId,
         }));
       for (const turn of inherited) await ctx.repo.appendTurn(turn);
+      // `turns` is what the player reads; this is what the storyteller reads.
+      await ctx.repo.copyConversation(session.sessionId, newSessionId, atTurnIndex);
 
       // §37.3 — after the charge and after the branch exists, so this counts
       // forks that happened rather than forks that were attempted. The refund

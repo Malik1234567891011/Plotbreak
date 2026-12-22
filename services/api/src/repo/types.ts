@@ -428,6 +428,8 @@ export interface Repository {
    */
   putStateSnapshot(sessionId: string, turnIndex: number, state: GameState): Promise<void>;
   getStateSnapshot(sessionId: string, turnIndex: number): Promise<GameState | null>;
+  /** The turns a snapshot is still held for, which are the ones a fork can go back to. */
+  listSnapshotTurns(sessionId: string): Promise<number[]>;
 
   // --- Turns and events ---
   appendTurn(turn: TurnRecord): Promise<void>;
@@ -479,6 +481,14 @@ export interface Repository {
    * restores full replay on the next turn with nothing lost.
    */
   listPureMessagesFrom(sessionId: string, fromTurn: number): Promise<PureMessage[]>;
+  /**
+   * Copies what the storyteller remembers, up to and including `throughTurn`,
+   * into a fork: the conversation rows and every arc closed by then.
+   *
+   * `turns` is only what the player sees. A fork given `turns` alone looks
+   * right on screen while the storyteller starts from a blank page.
+   */
+  copyConversation(fromSessionId: string, toSessionId: string, throughTurn: number): Promise<void>;
 
   // --- Arcs ---
   /** Closed arcs for a session, oldest first. */
